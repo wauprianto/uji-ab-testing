@@ -290,8 +290,10 @@ function AIAnalysisBlock({ result, hypothesis }) {
   const [state, setState] = useState("idle"); // idle | loading | done | error
   const [analysis, setAnalysis] = useState("");
   const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
 
   async function runAnalysis() {
+    setOpen(true);
     setState("loading");
     setError("");
     try {
@@ -315,36 +317,59 @@ function AIAnalysisBlock({ result, hypothesis }) {
     }
   }
 
+  function handleFabClick() {
+    if (state === "idle") runAnalysis();
+    else setOpen(true);
+  }
+
   return (
-    <div className="border-t border-line pt-4">
-      {state === "idle" && (
-        <button
-          onClick={runAnalysis}
-          className="flex items-center gap-2 rounded-lg border border-line px-4 py-2 text-sm text-text hover:border-control"
+    <>
+      {/* Floating action button — fixed to the viewport so it never gets
+          clipped by a panel's width, and stays reachable while scrolling. */}
+      <button
+        onClick={handleFabClick}
+        aria-label="Analisis dengan AI"
+        className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-control px-4 py-3 text-sm font-semibold text-ink shadow-lg shadow-black/50 transition-transform hover:opacity-90 active:scale-95"
+      >
+        {state === "loading" ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
+        <span className="hidden sm:inline">Analisis AI</span>
+      </button>
+
+      {/* Bottom sheet (mobile) / centered dialog (desktop) showing the result */}
+      {open && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+          onClick={() => setOpen(false)}
         >
-          <Sparkles size={15} className="text-control" /> Analisis dengan AI
-        </button>
-      )}
-      {state === "loading" && (
-        <div className="flex items-center gap-2 text-sm text-text-muted">
-          <Loader2 size={15} className="animate-spin" /> Menganalisis hasil…
-        </div>
-      )}
-      {state === "error" && (
-        <div className="space-y-2">
-          <p className="flex items-start gap-2 text-sm text-noise"><AlertCircle size={15} className="mt-0.5 shrink-0" />{error}</p>
-          <button onClick={runAnalysis} className="text-xs text-control hover:underline">Coba lagi</button>
-        </div>
-      )}
-      {state === "done" && (
-        <div className="rounded-lg border border-control/30 bg-control-dim/20 p-4">
-          <div className="mb-2 flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-control">
-            <Sparkles size={13} /> Analisis AI (Gemini)
+          <div
+            className="max-h-[75vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-line bg-paper p-5 sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-control">
+                <Sparkles size={13} /> Analisis AI (Gemini)
+              </div>
+              <button onClick={() => setOpen(false)} className="text-text-muted hover:text-text"><X size={18} /></button>
+            </div>
+
+            {state === "loading" && (
+              <div className="flex items-center gap-2 py-6 text-sm text-text-muted">
+                <Loader2 size={16} className="animate-spin" /> Menganalisis hasil…
+              </div>
+            )}
+            {state === "error" && (
+              <div className="space-y-3 py-2">
+                <p className="flex items-start gap-2 text-sm text-noise"><AlertCircle size={15} className="mt-0.5 shrink-0" />{error}</p>
+                <button onClick={runAnalysis} className="text-xs text-control hover:underline">Coba lagi</button>
+              </div>
+            )}
+            {state === "done" && (
+              <p className="text-sm leading-relaxed text-text">{analysis}</p>
+            )}
           </div>
-          <p className="text-sm leading-relaxed text-text">{analysis}</p>
         </div>
       )}
-    </div>
+    </>
   );
 }
 
