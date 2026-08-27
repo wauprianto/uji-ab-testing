@@ -105,7 +105,7 @@ Jangan mengarang angka yang tidak ada di ringkasan di atas.`;
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+          generationConfig: { temperature: 0.4, maxOutputTokens: 300 },
         }),
       }
     );
@@ -118,15 +118,10 @@ Jangan mengarang angka yang tidak ada di ringkasan di atas.`;
     }
 
     const data = await geminiRes.json();
-    const candidate = data?.candidates?.[0];
-    const text = candidate?.content?.parts?.map((p) => p.text).join("") || "";
+    const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
     if (!text) {
       res.status(502).json({ error: "Gemini tidak mengembalikan hasil teks (mungkin diblokir safety filter)." });
       return;
-    }
-
-    if (candidate?.finishReason === "MAX_TOKENS") {
-      console.warn("Gemini response terpotong karena maxOutputTokens kurang.");
     }
 
     res.status(200).json({ analysis: text.trim() });
