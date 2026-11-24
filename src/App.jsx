@@ -1,15 +1,19 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import Papa from "papaparse";
+import {
+  ResponsiveContainer, LineChart, Line, XAxis, YAxis,
+  CartesianGrid, Tooltip, Legend, ReferenceLine, ReferenceDot,
+} from "recharts";
 import {
   FlaskConical, Calculator, Target, Upload, History, LogOut,
   ChevronRight, ChevronDown, Trash2, AlertCircle, CheckCircle2,
-  Loader2, Save, X, Plus, Minus, TrendingUp, Sparkles,
+  Loader2, Save, X, Plus, Minus, TrendingUp, Sparkles, RotateCcw,
 } from "lucide-react";
 import { supabase } from "./lib/supabaseClient";
 import {
   twoProportionZTest, welchTTest, sampleSizeForProportion, summarizeRawData,
   chiSquareTest, oneWayANOVA, mannWhitneyU, bayesianProportionTest,
-  betaPDF, normalPDF,
+  betaPDF, normalPDF, normalInvCDF,
 } from "./lib/stats";
 
 // ============================================================================
@@ -71,6 +75,68 @@ function Badge({ signal, children }) {
       {children}
     </span>
   );
+}
+
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+const MOD_KEY = IS_MAC ? "⌘" : "Ctrl+";
+
+function Kbd({ children, className = "" }) {
+  return (
+    <kbd
+      className={
+        "inline-flex items-center rounded border border-current/25 bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none opacity-80 " +
+        className
+      }
+    >
+      {children}
+    </kbd>
+  );
+}
+
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
+function useGlobalShortcuts({ onCalculate, onClear, onSave }) {
+  const handlersRef = useRef({ onCalculate, onClear, onSave });
+  handlersRef.current = { onCalculate, onClear, onSave };
+
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if (e.isComposing) return;
+      if (document.querySelector('[data-uji-modal="true"]')) return;
+
+      const { onCalculate: calcFn, onClear: clearFn, onSave: saveFn } = handlersRef.current;
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "Enter") {
+        if (calcFn) {
+          e.preventDefault();
+          calcFn();
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+        if (saveFn) {
+          e.preventDefault();
+          saveFn();
+        }
+        return;
+      }
+
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (clearFn) {
+          e.preventDefault();
+          clearFn();
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 }
 
 // The signature element: a signal/noise gauge showing where the p-value
@@ -161,6 +227,7 @@ function normalCurvePoints(m, sd, n = 60) {
 // Wilson score interval — more reliable than the plain Wald interval for
 // proportions, especially with smaller samples.
 function wilsonCI(p, n, z = 1.96) {
+  if (!n || n <= 0) return [p, p];
   const denom = 1 + (z * z) / n;
   const center = (p + (z * z) / (2 * n)) / denom;
   const margin = (z / denom) * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
@@ -254,6 +321,243 @@ function ForestPlot({ rows, xFormat }) {
   );
 }
 
+// Dedicated confidence/credible interval comparison chart for Control vs Variant
+// conversion rates — shows interval bands, axis scale, overlap/separation zone,
+// exact bounds, and interactive 90%/95%/99% confidence level toggle.
+function ConversionRateCIChart({
+  controlRate,
+  variantRate,
+  controlN,
+  variantN,
+  controlCI,
+  variantCI,
+  defaultAlpha = 0.05,
+  intervalType = "confidence",
+}) {
+  const initialConf = useMemo(() => {
+    const c = Number((1 - defaultAlpha).toFixed(2));
+    return c === 0.9 || c === 0.95 || c === 0.99 ? c : 0.95;
+  }, [defaultAlpha]);
+
+  const [confLevel, setConfLevel] = useState(initialConf);
+  const [hovered, setHovered] = useState(null);
+
+  useEffect(() => {
+    setConfLevel(initialConf);
+  }, [initialConf]);
+
+  const isConfidence = intervalType === "confidence";
+  const z = isConfidence ? normalInvCDF(1 - (1 - confLevel) / 2) : 1.96;
+
+  const ciControl = isConfidence ? wilsonCI(controlRate, controlN, z) : controlCI;
+  const ciVariant = isConfidence ? wilsonCI(variantRate, variantN, z) : variantCI;
+
+  const rawMin = Math.min(ciControl[0], ciVariant[0], controlRate, variantRate);
+  const rawMax = Math.max(ciControl[1], ciVariant[1], controlRate, variantRate);
+  const span = Math.max(rawMax - rawMin, 0.004);
+  const domainMin = Math.max(0, rawMin - span * 0.16);
+  const domainMax = Math.min(1, rawMax + span * 0.16);
+  const domainSpan = Math.max(domainMax - domainMin, 0.001);
+
+  const overlapLo = Math.max(ciControl[0], ciVariant[0]);
+  const overlapHi = Math.min(ciControl[1], ciVariant[1]);
+  const hasOverlap = overlapHi > overlapLo;
+
+  const W = 560;
+  const H = 152;
+  const PL = 74;
+  const PR = 18;
+  const PT = 22;
+  const PB = 26;
+  const innerW = W - PL - PR;
+  const innerH = H - PT - PB;
+  const sx = (val) => PL + ((val - domainMin) / domainSpan) * innerW;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => domainMin + t * domainSpan);
+  const tickDecimals = domainSpan < 0.04 ? 2 : 1;
+  const fmtPct = (v, d = 2) => `${(v * 100).toFixed(d)}%`;
+
+  const rows = [
+    {
+      key: "control",
+      label: "Control",
+      rate: controlRate,
+      ci: ciControl,
+      n: controlN,
+      color: "var(--color-control)",
+      dimColor: "var(--color-control-dim)",
+      y: PT + innerH * 0.3,
+    },
+    {
+      key: "variant",
+      label: "Variant",
+      rate: variantRate,
+      ci: ciVariant,
+      n: variantN,
+      color: "var(--color-variant)",
+      dimColor: "var(--color-variant-dim)",
+      y: PT + innerH * 0.74,
+    },
+  ];
+
+  const activeLabel = isConfidence
+    ? `Confidence Interval ${Math.round(confLevel * 100)}% (Wilson Score)`
+    : "Credible Interval 95% (Posterior Beta)";
+
+  return (
+    <div className="space-y-4 rounded-xl border border-line/80 bg-ink/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-mono uppercase tracking-wider text-text-muted">{activeLabel}</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
+            {hasOverlap ? (
+              <span className="inline-flex items-center gap-1.5 font-mono text-text-muted">
+                <span className="h-2 w-2 rounded-full bg-text-faint" />
+                Overlap di {fmtPct(overlapLo)} – {fmtPct(overlapHi)}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 font-mono text-signal">
+                <span className="h-2 w-2 rounded-full bg-signal" />
+                Interval terpisah (tidak overlap)
+              </span>
+            )}
+          </div>
+        </div>
+
+        {isConfidence && (
+          <Segmented
+            value={confLevel}
+            onChange={setConfLevel}
+            options={[
+              { value: 0.9, label: "90%" },
+              { value: 0.95, label: "95%" },
+              { value: 0.99, label: "99%" },
+            ]}
+          />
+        )}
+      </div>
+
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 158 }}>
+        {/* Vertical tick gridlines */}
+        {ticks.map((t, i) => {
+          const x = sx(t);
+          return (
+            <g key={i}>
+              <line x1={x} y1={PT} x2={x} y2={PT + innerH} stroke="var(--color-line)" strokeWidth="1" strokeDasharray="3,3" />
+              <text x={x} y={H - 6} fontSize="10" fontFamily="var(--font-mono)" fill="var(--color-text-faint)" textAnchor="middle">
+                {fmtPct(t, tickDecimals)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Overlap band highlight */}
+        {hasOverlap && (
+          <g>
+            <rect
+              x={sx(overlapLo)}
+              y={PT}
+              width={Math.max(2, sx(overlapHi) - sx(overlapLo))}
+              height={innerH}
+              fill="var(--color-line)"
+              opacity="0.45"
+            />
+            <text
+              x={(sx(overlapLo) + sx(overlapHi)) / 2}
+              y={PT - 6}
+              fontSize="8.5"
+              fontFamily="var(--font-mono)"
+              fill="var(--color-text-faint)"
+              textAnchor="middle"
+            >
+              OVERLAP
+            </text>
+          </g>
+        )}
+
+        {/* Bottom axis */}
+        <line x1={PL} y1={PT + innerH} x2={W - PR} y2={PT + innerH} stroke="var(--color-line)" strokeWidth="1" />
+
+        {/* Variant CI rows */}
+        {rows.map((r) => {
+          const xLo = sx(r.ci[0]);
+          const xHi = sx(r.ci[1]);
+          const xEst = sx(r.rate);
+          const isDimmed = hovered && hovered !== r.key;
+          return (
+            <g
+              key={r.key}
+              style={{ opacity: isDimmed ? 0.45 : 1, transition: "opacity 150ms ease" }}
+              onMouseEnter={() => setHovered(r.key)}
+              onMouseLeave={() => setHovered(null)}
+            >
+              <text x={0} y={r.y + 4} fontSize="11" fontFamily="var(--font-mono)" fontWeight="600" fill={r.color}>
+                {r.label.toUpperCase()}
+              </text>
+              {/* Shaded confidence interval band */}
+              <rect
+                x={xLo}
+                y={r.y - 7}
+                width={Math.max(4, xHi - xLo)}
+                height={14}
+                rx={7}
+                fill={r.color}
+                opacity="0.22"
+              />
+              {/* Center whisker + end caps */}
+              <line x1={xLo} y1={r.y} x2={xHi} y2={r.y} stroke={r.color} strokeWidth="2" />
+              <line x1={xLo} y1={r.y - 6} x2={xLo} y2={r.y + 6} stroke={r.color} strokeWidth="2" />
+              <line x1={xHi} y1={r.y - 6} x2={xHi} y2={r.y + 6} stroke={r.color} strokeWidth="2" />
+              {/* Point estimate */}
+              <circle cx={xEst} cy={r.y} r="5.5" fill={r.color} stroke="var(--color-paper)" strokeWidth="2" />
+              <text x={xEst} y={r.y - 12} fontSize="10" fontFamily="var(--font-mono)" fontWeight="600" fill="var(--color-text)" textAnchor="middle">
+                {fmtPct(r.rate)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      {/* Numerical CI cards for both variants */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {rows.map((r) => {
+          const widthPp = (r.ci[1] - r.ci[0]) * 100;
+          return (
+            <div
+              key={r.key}
+              onMouseEnter={() => setHovered(r.key)}
+              onMouseLeave={() => setHovered(null)}
+              className={
+                "rounded-lg border px-3 py-2.5 transition-colors " +
+                (hovered === r.key ? "border-text-faint bg-paper" : "border-line bg-paper/70")
+              }
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 font-mono font-semibold" style={{ color: r.color }}>
+                  <span className="h-2 w-2 rounded-full" style={{ background: r.color }} />
+                  {r.label}
+                </span>
+                {typeof r.n === "number" && (
+                  <span className="font-mono text-[11px] text-text-faint">n = {r.n.toLocaleString("id-ID")}</span>
+                )}
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-base font-bold text-text">{fmtPct(r.rate)}</span>
+                <span className="font-mono text-xs text-text-muted">
+                  [{fmtPct(r.ci[0])} – {fmtPct(r.ci[1])}]
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] font-mono text-text-faint">
+                Rentang CI: {widthPp.toFixed(2)} pp
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // Dot/strip plot of raw values along a number line — used for the
 // non-parametric test since Mann-Whitney makes no distributional assumption,
 // so showing the actual points (not a fitted curve) is the honest choice.
@@ -317,6 +621,18 @@ function AIAnalysisBlock({ result, hypothesis }) {
     }
   }
 
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
   function handleFabClick() {
     if (state === "idle") runAnalysis();
     else setOpen(true);
@@ -338,6 +654,7 @@ function AIAnalysisBlock({ result, hypothesis }) {
       {/* Bottom sheet (mobile) / centered dialog (desktop) showing the result */}
       {open && (
         <div
+          data-uji-modal="true"
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
           onClick={() => setOpen(false)}
         >
@@ -425,34 +742,56 @@ function ResultPanel({ result, hypothesis }) {
         />
       </div>
 
-      <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
-        <div>
-          <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Distribusi (Aproksimasi Normal)</div>
-          <DistributionChart
-            xFormat={(v) => (isProp ? `${(v * 100).toFixed(1)}%` : v.toFixed(1))}
-            curves={[
-              { label: "Control", color: "var(--color-control)", points: normalCurvePoints(isProp ? result.p1 : result.m1, isProp ? Math.sqrt(result.p1 * (1 - result.p1) / result.n1) : result.sd1 / Math.sqrt(result.n1)) },
-              { label: "Variant", color: "var(--color-variant)", points: normalCurvePoints(isProp ? result.p2 : result.m2, isProp ? Math.sqrt(result.p2 * (1 - result.p2) / result.n2) : result.sd2 / Math.sqrt(result.n2)) },
-            ]}
+      {isProp ? (
+        <div className="space-y-4 border-t border-line pt-4">
+          <ConversionRateCIChart
+            controlRate={result.p1}
+            variantRate={result.p2}
+            controlN={result.n1}
+            variantN={result.n2}
+            defaultAlpha={result.alpha}
+            intervalType="confidence"
           />
+          <div>
+            <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Distribusi (Aproksimasi Normal)</div>
+            <DistributionChart
+              xFormat={(v) => `${(v * 100).toFixed(1)}%`}
+              curves={[
+                { label: "Control", color: "var(--color-control)", points: normalCurvePoints(result.p1, Math.sqrt(result.p1 * (1 - result.p1) / result.n1)) },
+                { label: "Variant", color: "var(--color-variant)", points: normalCurvePoints(result.p2, Math.sqrt(result.p2 * (1 - result.p2) / result.n2)) },
+              ]}
+            />
+          </div>
         </div>
-        <div>
-          <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Estimasi & CI</div>
-          <ForestPlot
-            xFormat={(v) => (isProp ? `${(v * 100).toFixed(1)}%` : v.toFixed(1))}
-            rows={(() => {
-              const est1 = isProp ? result.p1 : result.m1;
-              const est2 = isProp ? result.p2 : result.m2;
-              const ci1 = isProp ? wilsonCI(result.p1, result.n1) : [est1 - 1.96 * result.sd1 / Math.sqrt(result.n1), est1 + 1.96 * result.sd1 / Math.sqrt(result.n1)];
-              const ci2 = isProp ? wilsonCI(result.p2, result.n2) : [est2 - 1.96 * result.sd2 / Math.sqrt(result.n2), est2 + 1.96 * result.sd2 / Math.sqrt(result.n2)];
-              return [
-                { label: "Control", estimate: est1, ci: ci1, color: "var(--color-control)" },
-                { label: "Variant", estimate: est2, ci: ci2, color: "var(--color-variant)" },
-              ];
-            })()}
-          />
+      ) : (
+        <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
+          <div>
+            <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Distribusi (Aproksimasi Normal)</div>
+            <DistributionChart
+              xFormat={(v) => v.toFixed(1)}
+              curves={[
+                { label: "Control", color: "var(--color-control)", points: normalCurvePoints(result.m1, result.sd1 / Math.sqrt(result.n1)) },
+                { label: "Variant", color: "var(--color-variant)", points: normalCurvePoints(result.m2, result.sd2 / Math.sqrt(result.n2)) },
+              ]}
+            />
+          </div>
+          <div>
+            <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Estimasi & CI</div>
+            <ForestPlot
+              xFormat={(v) => v.toFixed(1)}
+              rows={(() => {
+                const zCrit = normalInvCDF(1 - result.alpha / 2);
+                const ci1 = [result.m1 - zCrit * result.sd1 / Math.sqrt(result.n1), result.m1 + zCrit * result.sd1 / Math.sqrt(result.n1)];
+                const ci2 = [result.m2 - zCrit * result.sd2 / Math.sqrt(result.n2), result.m2 + zCrit * result.sd2 / Math.sqrt(result.n2)];
+                return [
+                  { label: "Control", estimate: result.m1, ci: ci1, color: "var(--color-control)" },
+                  { label: "Variant", estimate: result.m2, ci: ci2, color: "var(--color-variant)" },
+                ];
+              })()}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       <p className="border-t border-line pt-3 text-xs leading-relaxed text-text-faint">
         {result.significant
@@ -673,16 +1012,13 @@ function BayesianResultPanel({ result, hypothesis }) {
         <DistributionChart curves={curves} xFormat={(v) => `${(v * 100).toFixed(1)}%`} />
       </div>
 
-      <div>
-        <div className="mb-1.5 text-xs font-mono uppercase tracking-wider text-text-muted">Credible Interval 95%</div>
-        <ForestPlot
-          xFormat={(v) => `${(v * 100).toFixed(1)}%`}
-          rows={[
-            { label: "Control", estimate: result.controlRate, ci: result.controlCI, color: "var(--color-control)" },
-            { label: "Variant", estimate: result.variantRate, ci: result.variantCI, color: "var(--color-variant)" },
-          ]}
-        />
-      </div>
+      <ConversionRateCIChart
+        controlRate={result.controlRate}
+        variantRate={result.variantRate}
+        controlCI={result.controlCI}
+        variantCI={result.variantCI}
+        intervalType="credible"
+      />
 
       <p className="border-t border-line pt-3 text-xs leading-relaxed text-text-faint">
         Beda dari uji frequentist, di sini tidak ada "signifikan/tidak" biner — cuma probabilitas. <strong>Expected loss</strong> menunjukkan
@@ -793,16 +1129,35 @@ function AuthScreen() {
 function SaveDialog({ onSave, onClose, saving }) {
   const [name, setName] = useState("");
   const [hypothesis, setHypothesis] = useState("");
+  const stateRef = useRef({ name, hypothesis, saving, onSave, onClose });
+  stateRef.current = { name, hypothesis, saving, onSave, onClose };
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.isComposing) return;
+      const s = stateRef.current;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        s.onClose();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && s.name.trim() && !s.saving) {
+        e.preventDefault();
+        s.onSave({ name: s.name, hypothesis: s.hypothesis });
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={onClose}>
+    <div data-uji-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={onClose}>
       <div className="w-full max-w-md rounded-xl border border-line bg-paper p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="font-semibold text-text">Simpan Eksperimen</h3>
-          <button onClick={onClose} className="text-text-muted hover:text-text"><X size={18} /></button>
+          <button onClick={onClose} className="text-text-muted hover:text-text" aria-label="Tutup (Esc)"><X size={18} /></button>
         </div>
         <div className="space-y-4">
           <Field label="Nama Eksperimen">
-            <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="cth. Checkout Button Color Test" />
+            <TextInput autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="cth. Checkout Button Color Test" />
           </Field>
           <Field label="Hipotesis (opsional)">
             <textarea
@@ -820,7 +1175,8 @@ function SaveDialog({ onSave, onClose, saving }) {
           className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-control py-2.5 text-sm font-semibold text-ink hover:opacity-90 disabled:opacity-50"
         >
           {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-          Simpan
+          <span>Simpan</span>
+          <Kbd className="hidden sm:inline-flex">{MOD_KEY}↵</Kbd>
         </button>
       </div>
     </div>
@@ -867,6 +1223,23 @@ function TwoGroupCalculator({ userId }) {
   const [saveMsg, setSaveMsg] = useState("");
 
   const usesProportionInput = method === "proportion" || method === "bayesian";
+  const hasAnyInput = Boolean(
+    usesProportionInput
+      ? cConv || cTotal || vConv || vTotal
+      : cData || vData
+  );
+
+  function clearInputs() {
+    setCConv("");
+    setCTotal("");
+    setVConv("");
+    setVTotal("");
+    setCData("");
+    setVData("");
+    setResult(null);
+    setError("");
+    setSaveMsg("");
+  }
 
   function runTest() {
     setError("");
@@ -894,6 +1267,12 @@ function TwoGroupCalculator({ userId }) {
       setResult(null);
     }
   }
+
+  useGlobalShortcuts({
+    onCalculate: runTest,
+    onClear: clearInputs,
+    onSave: result ? () => setShowSave(true) : undefined,
+  });
 
   async function handleSave({ name, hypothesis }) {
     setSaving(true);
@@ -988,12 +1367,26 @@ function TwoGroupCalculator({ userId }) {
       {error && <p className="flex items-center gap-2 text-sm text-noise"><AlertCircle size={15} />{error}</p>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button onClick={runTest} className="rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
-          Hitung
+        <button onClick={runTest} className="flex items-center gap-2 rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
+          <span>Hitung</span>
+          <Kbd className="hidden sm:inline-flex">{MOD_KEY}↵</Kbd>
         </button>
+        {(hasAnyInput || result || error) && (
+          <button
+            type="button"
+            onClick={clearInputs}
+            className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text-muted hover:border-text-muted hover:text-text"
+          >
+            <RotateCcw size={14} />
+            <span>Reset</span>
+            <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+          </button>
+        )}
         {result && (
           <button onClick={() => setShowSave(true)} className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text hover:border-control">
-            <Save size={15} /> Simpan ke Riwayat
+            <Save size={15} />
+            <span>Simpan ke Riwayat</span>
+            <Kbd className="hidden sm:inline-flex">{MOD_KEY}S</Kbd>
           </button>
         )}
         {saveMsg && <span className="text-sm text-signal">{saveMsg}</span>}
@@ -1036,6 +1429,25 @@ function MultiVariantCalculator({ userId }) {
 
   const groups = method === "chisquare" ? propGroups : contGroups;
   const setGroups = method === "chisquare" ? setPropGroups : setContGroups;
+  const hasAnyInput = method === "chisquare"
+    ? propGroups.some((g) => g.conv || g.total)
+    : contGroups.some((g) => g.data);
+
+  function clearInputs() {
+    setPropGroups([
+      { id: newGroupId(), name: "A", conv: "", total: "" },
+      { id: newGroupId(), name: "B", conv: "", total: "" },
+      { id: newGroupId(), name: "C", conv: "", total: "" },
+    ]);
+    setContGroups([
+      { id: newGroupId(), name: "A", data: "" },
+      { id: newGroupId(), name: "B", data: "" },
+      { id: newGroupId(), name: "C", data: "" },
+    ]);
+    setResult(null);
+    setError("");
+    setSaveMsg("");
+  }
 
   function addGroup() {
     if (groups.length >= 6) return;
@@ -1074,6 +1486,12 @@ function MultiVariantCalculator({ userId }) {
       setResult(null);
     }
   }
+
+  useGlobalShortcuts({
+    onCalculate: runTest,
+    onClear: clearInputs,
+    onSave: result ? () => setShowSave(true) : undefined,
+  });
 
   async function handleSave({ name, hypothesis }) {
     setSaving(true);
@@ -1156,12 +1574,26 @@ function MultiVariantCalculator({ userId }) {
       {error && <p className="flex items-center gap-2 text-sm text-noise"><AlertCircle size={15} />{error}</p>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button onClick={runTest} className="rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
-          Hitung
+        <button onClick={runTest} className="flex items-center gap-2 rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
+          <span>Hitung</span>
+          <Kbd className="hidden sm:inline-flex">{MOD_KEY}↵</Kbd>
         </button>
+        {(hasAnyInput || result || error) && (
+          <button
+            type="button"
+            onClick={clearInputs}
+            className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text-muted hover:border-text-muted hover:text-text"
+          >
+            <RotateCcw size={14} />
+            <span>Reset</span>
+            <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+          </button>
+        )}
         {result && (
           <button onClick={() => setShowSave(true)} className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text hover:border-control">
-            <Save size={15} /> Simpan ke Riwayat
+            <Save size={15} />
+            <span>Simpan ke Riwayat</span>
+            <Kbd className="hidden sm:inline-flex">{MOD_KEY}S</Kbd>
           </button>
         )}
         {saveMsg && <span className="text-sm text-signal">{saveMsg}</span>}
@@ -1177,6 +1609,319 @@ function MultiVariantCalculator({ userId }) {
 // ============================================================================
 // TAB 2 — SAMPLE SIZE & POWER
 // ============================================================================
+function safeSampleSizePerArm(baselinePct, mdePct, mdeType, alpha, power) {
+  const p1 = baselinePct / 100;
+  const mdeVal = mdePct / 100;
+  if (!(p1 > 0 && p1 < 1) || !(mdeVal > 0)) return null;
+  const p2 = mdeType === "relative" ? p1 * (1 + mdeVal) : p1 + mdeVal;
+  if (!(p2 > 0.0001 && p2 < 0.9999) || Math.abs(p2 - p1) < 1e-6) return null;
+  const res = sampleSizeForProportion({ baselineRate: p1, mde: mdeVal, mdeType, alpha, power });
+  return Number.isFinite(res.nPerArm) && res.nPerArm > 0 ? res.nPerArm : null;
+}
+
+function formatCompactSample(n) {
+  if (n === null || n === undefined) return "—";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}K`;
+  return String(n);
+}
+
+function SampleSizeTooltip({ active, payload, label, viewAxis, mdeType }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const xLabel = viewAxis === "mde"
+    ? `MDE ${label}${mdeType === "relative" ? "% relatif" : "pp absolut"}`
+    : `Baseline CR ${label}%`;
+
+  return (
+    <div className="rounded-lg border border-line bg-ink/95 px-3 py-2 text-xs shadow-xl backdrop-blur">
+      <div className="mb-1.5 font-mono font-semibold text-text">{xLabel}</div>
+      <div className="space-y-1">
+        {payload.map((entry) => (
+          <div key={entry.dataKey} className="flex items-center justify-between gap-4 font-mono">
+            <span className="flex items-center gap-1.5 text-text-muted">
+              <span className="inline-block h-2 w-2 rounded-full" style={{ background: entry.color }} />
+              {entry.name}
+            </span>
+            <span className="font-semibold text-text">
+              {typeof entry.value === "number" ? `${entry.value.toLocaleString("id-ID")} / arm` : "—"}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SampleSizeExplorer({
+  baselinePct,
+  mdePct,
+  mdeType,
+  alpha,
+  power,
+  isPreview,
+  onSlideBaseline,
+  onSlideMde,
+}) {
+  const [viewAxis, setViewAxis] = useState("mde"); // "mde" | "cr"
+  const [yScale, setYScale] = useState("log"); // "log" | "linear"
+
+  const crMid = Math.min(50, Math.max(1, Number(baselinePct.toFixed(1))));
+  const mdeMid = mdeType === "relative"
+    ? Math.min(60, Math.max(2, Number(mdePct.toFixed(1))))
+    : Math.min(15, Math.max(0.5, Number(mdePct.toFixed(1))));
+
+  const seriesMeta = useMemo(() => {
+    if (viewAxis === "mde") {
+      const round1 = (v) => Number(v.toFixed(1));
+      const rates = crMid > 2
+        ? [Math.max(1, round1(crMid * 0.5)), crMid, Math.min(60, round1(crMid * 2))]
+        : [crMid, round1(crMid * 2), round1(crMid * 4)];
+      const unique = Array.from(new Set(rates));
+      while (unique.length < 3) {
+        unique.push(Math.min(60, round1(unique[unique.length - 1] + 5)));
+      }
+      return [
+        { key: "low", val: unique[0], label: `CR ${unique[0]}%`, color: "#f0a857", dashed: true },
+        { key: "mid", val: unique[1], label: `CR ${unique[1]}% (aktif)`, color: "#5b8def", dashed: false },
+        { key: "high", val: unique[2], label: `CR ${unique[2]}%`, color: "#4ade80", dashed: true },
+      ];
+    }
+
+    const round1 = (v) => Number(v.toFixed(1));
+    const minMde = mdeType === "relative" ? 2 : 0.2;
+    const mdes = [
+      Math.max(minMde, round1(mdeMid * 0.5)),
+      mdeMid,
+      round1(mdeMid * 1.5),
+    ];
+    return [
+      { key: "low", val: mdes[0], label: `MDE ${mdes[0]}${mdeType === "relative" ? "%" : "pp"}`, color: "#f0a857", dashed: true },
+      { key: "mid", val: mdes[1], label: `MDE ${mdes[1]}${mdeType === "relative" ? "%" : "pp"} (aktif)`, color: "#5b8def", dashed: false },
+      { key: "high", val: mdes[2], label: `MDE ${mdes[2]}${mdeType === "relative" ? "%" : "pp"}`, color: "#4ade80", dashed: true },
+    ];
+  }, [viewAxis, crMid, mdeMid, mdeType]);
+
+  const chartData = useMemo(() => {
+    if (viewAxis === "mde") {
+      const baseTicks = mdeType === "relative"
+        ? [5, 7.5, 10, 12.5, 15, 20, 25, 30, 35, 40, 50, 60]
+        : [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15];
+      const xs = Array.from(new Set([...baseTicks, mdeMid])).sort((a, b) => a - b);
+      return xs.map((x) => {
+        const low = safeSampleSizePerArm(seriesMeta[0].val, x, mdeType, alpha, power);
+        const mid = safeSampleSizePerArm(seriesMeta[1].val, x, mdeType, alpha, power);
+        const high = safeSampleSizePerArm(seriesMeta[2].val, x, mdeType, alpha, power);
+        return { x, low, mid, high };
+      }).filter((row) => row.low !== null || row.mid !== null || row.high !== null);
+    }
+
+    const baseTicks = [2, 4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50];
+    const xs = Array.from(new Set([...baseTicks, crMid])).sort((a, b) => a - b);
+    return xs.map((x) => {
+      const low = safeSampleSizePerArm(x, seriesMeta[0].val, mdeType, alpha, power);
+      const mid = safeSampleSizePerArm(x, seriesMeta[1].val, mdeType, alpha, power);
+      const high = safeSampleSizePerArm(x, seriesMeta[2].val, mdeType, alpha, power);
+      return { x, low, mid, high };
+    }).filter((row) => row.low !== null || row.mid !== null || row.high !== null);
+  }, [viewAxis, mdeType, mdeMid, crMid, seriesMeta, alpha, power]);
+
+  const activeX = viewAxis === "mde" ? mdeMid : crMid;
+  const activeMidVal = safeSampleSizePerArm(crMid, mdeMid, mdeType, alpha, power);
+  const doubledMdeVal = safeSampleSizePerArm(crMid, mdeMid * 2, mdeType, alpha, power);
+  const doubledCrVal = safeSampleSizePerArm(Math.min(50, crMid * 2), mdeMid, mdeType, alpha, power);
+
+  return (
+    <div className="space-y-5 rounded-xl border border-line bg-paper p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-text-muted">
+            <TrendingUp size={13} className="text-control" />
+            <span>Eksplorasi Hubungan CR × MDE × Sample Size</span>
+          </div>
+          <p className="mt-1 text-xs text-text-faint">
+            {isPreview
+              ? "Menampilkan simulasi default (CR 10%, MDE 20%) — geser slider atau isi form di atas untuk eksplorasi langsung."
+              : "Geser slider di bawah untuk melihat bagaimana perubahan Conversion Rate dan MDE menggeser kebutuhan sampel."}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            value={viewAxis}
+            onChange={setViewAxis}
+            options={[
+              { value: "mde", label: "Sumbu X: MDE" },
+              { value: "cr", label: "Sumbu X: Conv. Rate" },
+            ]}
+          />
+          <Segmented
+            value={yScale}
+            onChange={setYScale}
+            options={[
+              { value: "log", label: "Log" },
+              { value: "linear", label: "Linear" },
+            ]}
+          />
+        </div>
+      </div>
+
+      {/* Interactive sliders synced directly with the form */}
+      <div className="grid gap-4 rounded-lg border border-line/80 bg-ink/50 p-4 sm:grid-cols-2">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="font-mono uppercase tracking-wider text-text-muted">Baseline Conversion Rate</span>
+            <span className="font-mono font-semibold text-control">{crMid}%</span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={50}
+            step={0.5}
+            value={crMid}
+            onChange={(e) => onSlideBaseline(e.target.value)}
+            aria-label="Slider Baseline Conversion Rate"
+            className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-line accent-control"
+          />
+          <div className="mt-1 flex justify-between font-mono text-[10px] text-text-faint">
+            <span>1%</span>
+            <span>25%</span>
+            <span>50%</span>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="font-mono uppercase tracking-wider text-text-muted">
+              Minimum Detectable Effect ({mdeType === "relative" ? "% rel" : "pp abs"})
+            </span>
+            <span className="font-mono font-semibold text-variant">
+              {mdeMid}{mdeType === "relative" ? "%" : "pp"}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={mdeType === "relative" ? 5 : 0.5}
+            max={mdeType === "relative" ? 60 : 15}
+            step={mdeType === "relative" ? 1 : 0.5}
+            value={mdeMid}
+            onChange={(e) => onSlideMde(e.target.value)}
+            aria-label="Slider Minimum Detectable Effect"
+            className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-line accent-variant"
+          />
+          <div className="mt-1 flex justify-between font-mono text-[10px] text-text-faint">
+            <span>{mdeType === "relative" ? "5%" : "0.5pp"}</span>
+            <span>{mdeType === "relative" ? "30%" : "7.5pp"}</span>
+            <span>{mdeType === "relative" ? "60%" : "15pp"}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Recharts multi-curve visualization */}
+      <div className="h-72 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={chartData} margin={{ top: 10, right: 16, left: 6, bottom: 8 }}>
+            <CartesianGrid stroke="#2c3240" strokeDasharray="3 3" vertical={false} />
+            <XAxis
+              dataKey="x"
+              type="number"
+              domain={["dataMin", "dataMax"]}
+              stroke="#565d6d"
+              tick={{ fill: "#8b92a3", fontSize: 11, fontFamily: "var(--font-mono)" }}
+              tickFormatter={(v) => (viewAxis === "mde" && mdeType === "absolute" ? `${v}pp` : `${v}%`)}
+            />
+            <YAxis
+              scale={yScale}
+              domain={yScale === "log" ? ["auto", "auto"] : [0, "auto"]}
+              allowDataOverflow={false}
+              stroke="#565d6d"
+              width={54}
+              tick={{ fill: "#8b92a3", fontSize: 11, fontFamily: "var(--font-mono)" }}
+              tickFormatter={formatCompactSample}
+            />
+            <Tooltip
+              content={<SampleSizeTooltip viewAxis={viewAxis} mdeType={mdeType} />}
+              cursor={{ stroke: "#565d6d", strokeDasharray: "3 3" }}
+            />
+            <Legend
+              wrapperStyle={{ fontSize: "11px", fontFamily: "var(--font-mono)", paddingTop: "6px" }}
+            />
+            <ReferenceLine
+              x={activeX}
+              stroke="#5b8def"
+              strokeDasharray="4 4"
+              strokeOpacity={0.75}
+            />
+            {seriesMeta.map((s) => (
+              <Line
+                key={s.key}
+                type="monotone"
+                dataKey={s.key}
+                name={s.label}
+                stroke={s.color}
+                strokeWidth={s.dashed ? 1.75 : 2.5}
+                strokeDasharray={s.dashed ? "5 4" : undefined}
+                dot={false}
+                activeDot={{ r: 4, strokeWidth: 0 }}
+                connectNulls={false}
+                isAnimationActive={false}
+              />
+            ))}
+            {activeMidVal !== null && (
+              <ReferenceDot
+                x={activeX}
+                y={activeMidVal}
+                r={5}
+                fill="#5b8def"
+                stroke="#1c2029"
+                strokeWidth={2}
+              />
+            )}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* 3-variable sensitivity readout */}
+      <div className="grid gap-3 border-t border-line pt-4 sm:grid-cols-3">
+        <div className="rounded-lg bg-ink/50 px-3 py-2.5">
+          <div className="text-[11px] font-mono uppercase text-text-faint">Titik Aktif</div>
+          <div className="mt-0.5 font-mono text-sm font-semibold text-control">
+            {activeMidVal ? `${activeMidVal.toLocaleString("id-ID")} / arm` : "Di luar batas"}
+          </div>
+          <div className="text-[11px] text-text-muted">
+            CR {crMid}% · MDE {mdeMid}{mdeType === "relative" ? "%" : "pp"}
+          </div>
+        </div>
+        <div className="rounded-lg bg-ink/50 px-3 py-2.5">
+          <div className="text-[11px] font-mono uppercase text-text-faint">Jika MDE 2× lebih besar</div>
+          <div className="mt-0.5 font-mono text-sm font-semibold text-signal">
+            {doubledMdeVal ? `${doubledMdeVal.toLocaleString("id-ID")} / arm` : "Di luar batas"}
+          </div>
+          <div className="text-[11px] text-text-muted">
+            {activeMidVal && doubledMdeVal
+              ? `~${(activeMidVal / doubledMdeVal).toFixed(1)}× lebih hemat sampel`
+              : "Target rate melebihi 100%"}
+          </div>
+        </div>
+        <div className="rounded-lg bg-ink/50 px-3 py-2.5">
+          <div className="text-[11px] font-mono uppercase text-text-faint">
+            Jika CR {Math.min(50, Number((crMid * 2).toFixed(1)))}%
+          </div>
+          <div className="mt-0.5 font-mono text-sm font-semibold text-variant">
+            {doubledCrVal ? `${doubledCrVal.toLocaleString("id-ID")} / arm` : "Di luar batas"}
+          </div>
+          <div className="text-[11px] text-text-muted">
+            {activeMidVal && doubledCrVal
+              ? doubledCrVal < activeMidVal
+                ? `${Math.round((1 - doubledCrVal / activeMidVal) * 100)}% lebih sedikit`
+                : `${Math.round((doubledCrVal / activeMidVal - 1) * 100)}% lebih banyak`
+              : "Target rate melebihi 100%"}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SampleSizeTab() {
   const [baseline, setBaseline] = useState("");
   const [mde, setMde] = useState("");
@@ -1186,17 +1931,56 @@ function SampleSizeTab() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  function calc() {
+  function clearInputs() {
+    setBaseline("");
+    setMde("");
+    setResult(null);
+    setError("");
+  }
+
+  function computeWith(nextBaseline, nextMde, nextMdeType = mdeType, nextAlpha = alpha, nextPower = power) {
     setError("");
     try {
-      const p1 = Number(baseline) / 100;
-      const mdeVal = Number(mde) / 100;
+      const p1 = Number(nextBaseline) / 100;
+      const mdeVal = Number(nextMde) / 100;
       if (p1 <= 0 || p1 >= 1) throw new Error("Baseline conversion rate harus antara 0–100%.");
-      setResult(sampleSizeForProportion({ baselineRate: p1, mde: mdeVal, mdeType, alpha, power }));
+      if (!(mdeVal > 0)) throw new Error("Minimum Detectable Effect harus lebih besar dari 0.");
+      const p2 = nextMdeType === "relative" ? p1 * (1 + mdeVal) : p1 + mdeVal;
+      if (p2 >= 1) throw new Error("Target rate variant melebihi 100% — kecilkan baseline atau MDE.");
+      setResult(sampleSizeForProportion({ baselineRate: p1, mde: mdeVal, mdeType: nextMdeType, alpha: nextAlpha, power: nextPower }));
     } catch (e) {
       setError(e.message);
       setResult(null);
     }
+  }
+
+  function calc() {
+    computeWith(baseline, mde, mdeType, alpha, power);
+  }
+
+  useGlobalShortcuts({
+    onCalculate: calc,
+    onClear: clearInputs,
+  });
+
+  const parsedBaseline = Number(baseline);
+  const parsedMde = Number(mde);
+  const hasValidPreview = parsedBaseline > 0 && parsedBaseline < 100 && parsedMde > 0;
+  const explorerBaseline = parsedBaseline > 0 && parsedBaseline < 100 ? parsedBaseline : 10;
+  const explorerMde = parsedMde > 0 ? parsedMde : (mdeType === "relative" ? 20 : 2);
+
+  function handleSlideBaseline(nextVal) {
+    const effectiveMde = parsedMde > 0 ? mde : String(mdeType === "relative" ? 20 : 2);
+    setBaseline(nextVal);
+    if (!(parsedMde > 0)) setMde(effectiveMde);
+    computeWith(nextVal, effectiveMde);
+  }
+
+  function handleSlideMde(nextVal) {
+    const effectiveBaseline = parsedBaseline > 0 && parsedBaseline < 100 ? baseline : "10";
+    setMde(nextVal);
+    if (!(parsedBaseline > 0 && parsedBaseline < 100)) setBaseline(effectiveBaseline);
+    computeWith(effectiveBaseline, nextVal);
   }
 
   return (
@@ -1208,21 +1992,21 @@ function SampleSizeTab() {
         <Field label="Minimum Detectable Effect" hint={mdeType === "relative" ? "Persentase kenaikan RELATIF, mis. 20% dari 10% → 12%" : "Kenaikan ABSOLUT dalam poin persen"}>
           <div className="flex gap-2">
             <TextInput type="number" placeholder="cth. 20" value={mde} onChange={(e) => setMde(e.target.value)} />
-            <select value={mdeType} onChange={(e) => setMdeType(e.target.value)} className="rounded-md border border-line bg-ink px-2 text-xs font-mono text-text-muted focus:outline-none">
+            <select value={mdeType} onChange={(e) => { const next = e.target.value; setMdeType(next); if (result) computeWith(baseline, mde, next, alpha, power); }} className="rounded-md border border-line bg-ink px-2 text-xs font-mono text-text-muted focus:outline-none">
               <option value="relative">% relatif</option>
               <option value="absolute">pp absolut</option>
             </select>
           </div>
         </Field>
         <Field label="Signifikansi (α)">
-          <select value={alpha} onChange={(e) => setAlpha(Number(e.target.value))} className="w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-sm text-text focus:outline-none">
+          <select value={alpha} onChange={(e) => { const next = Number(e.target.value); setAlpha(next); if (result) computeWith(baseline, mde, mdeType, next, power); }} className="w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-sm text-text focus:outline-none">
             <option value={0.01}>0.01</option>
             <option value={0.05}>0.05</option>
             <option value={0.10}>0.10</option>
           </select>
         </Field>
         <Field label="Power (1 − β)">
-          <select value={power} onChange={(e) => setPower(Number(e.target.value))} className="w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-sm text-text focus:outline-none">
+          <select value={power} onChange={(e) => { const next = Number(e.target.value); setPower(next); if (result) computeWith(baseline, mde, mdeType, alpha, next); }} className="w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-sm text-text focus:outline-none">
             <option value={0.8}>0.80</option>
             <option value={0.9}>0.90</option>
             <option value={0.95}>0.95</option>
@@ -1232,9 +2016,23 @@ function SampleSizeTab() {
 
       {error && <p className="flex items-center gap-2 text-sm text-noise"><AlertCircle size={15} />{error}</p>}
 
-      <button onClick={calc} className="rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
-        Hitung Sample Size
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button onClick={calc} className="flex items-center gap-2 rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
+          <span>Hitung Sample Size</span>
+          <Kbd className="hidden sm:inline-flex">{MOD_KEY}↵</Kbd>
+        </button>
+        {(baseline || mde || result || error) && (
+          <button
+            type="button"
+            onClick={clearInputs}
+            className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text-muted hover:border-text-muted hover:text-text"
+          >
+            <RotateCcw size={14} />
+            <span>Reset</span>
+            <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+          </button>
+        )}
+      </div>
 
       {result && (
         <div className="space-y-5 rounded-xl border border-line bg-paper p-5">
@@ -1260,6 +2058,17 @@ function SampleSizeTab() {
           </p>
         </div>
       )}
+
+      <SampleSizeExplorer
+        baselinePct={explorerBaseline}
+        mdePct={explorerMde}
+        mdeType={mdeType}
+        alpha={alpha}
+        power={power}
+        isPreview={!hasValidPreview}
+        onSlideBaseline={handleSlideBaseline}
+        onSlideMde={handleSlideMde}
+      />
     </div>
   );
 }
@@ -1278,6 +2087,18 @@ function UploadTab({ userId }) {
   const [showSave, setShowSave] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
+  const fileInputRef = useRef(null);
+
+  function clearInputs() {
+    setFileName("");
+    setRows([]);
+    setParseError("");
+    setSummary(null);
+    setResult(null);
+    setError("");
+    setSaveMsg("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
 
   function handleFile(e) {
     const file = e.target.files[0];
@@ -1315,6 +2136,12 @@ function UploadTab({ userId }) {
     }
   }
 
+  useGlobalShortcuts({
+    onCalculate: summary ? runAnalysis : undefined,
+    onClear: clearInputs,
+    onSave: result ? () => setShowSave(true) : undefined,
+  });
+
   async function handleSave({ name, hypothesis }) {
     setSaving(true);
     try {
@@ -1341,10 +2168,23 @@ function UploadTab({ userId }) {
         <p className="mb-4 text-xs text-text-faint">
           Kolom wajib: <code className="text-control">group</code> (control/variant) + <code className="text-control">converted</code> (0/1) ATAU <code className="text-variant">value</code> (angka)
         </p>
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-paper-raised px-4 py-2 text-sm text-text hover:border-control">
-          <input type="file" accept=".csv" onChange={handleFile} className="hidden" />
-          Pilih File CSV
-        </label>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-paper-raised px-4 py-2 text-sm text-text hover:border-control">
+            <input ref={fileInputRef} type="file" accept=".csv" onChange={handleFile} className="hidden" />
+            Pilih File CSV
+          </label>
+          {(fileName || parseError || result || error) && (
+            <button
+              type="button"
+              onClick={clearInputs}
+              className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm text-text-muted hover:border-text-muted hover:text-text"
+            >
+              <RotateCcw size={14} />
+              <span>Reset</span>
+              <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+            </button>
+          )}
+        </div>
         {fileName && <p className="mt-3 font-mono text-xs text-text-muted">{fileName} · {rows.length} baris</p>}
       </div>
 
@@ -1375,8 +2215,9 @@ function UploadTab({ userId }) {
               Control: n={summary.control.length} · Variant: n={summary.variant.length}
             </p>
           )}
-          <button onClick={runAnalysis} className="rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
-            Jalankan Analisis
+          <button onClick={runAnalysis} className="flex items-center gap-2 rounded-lg bg-control px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90">
+            <span>Jalankan Analisis</span>
+            <Kbd className="hidden sm:inline-flex">{MOD_KEY}↵</Kbd>
           </button>
         </div>
       )}
@@ -1387,7 +2228,9 @@ function UploadTab({ userId }) {
         <>
           <div className="flex flex-wrap items-center gap-3">
             <button onClick={() => setShowSave(true)} className="flex items-center gap-2 rounded-lg border border-line px-4 py-2.5 text-sm text-text hover:border-control">
-              <Save size={15} /> Simpan ke Riwayat
+              <Save size={15} />
+              <span>Simpan ke Riwayat</span>
+              <Kbd className="hidden sm:inline-flex">{MOD_KEY}S</Kbd>
             </button>
             {saveMsg && <span className="text-sm text-signal">{saveMsg}</span>}
           </div>
@@ -1481,6 +2324,10 @@ function HistoryTab({ userId }) {
 
   useEffect(() => { load(); }, [userId]);
 
+  useGlobalShortcuts({
+    onClear: expandedId ? () => setExpandedId(null) : undefined,
+  });
+
   async function handleDelete(id) {
     const { error } = await supabase.from("experiments").delete().eq("id", id);
     if (!error) setItems(items.filter((i) => i.id !== id));
@@ -1565,6 +2412,22 @@ export default function App() {
     return () => sub.subscription.unsubscribe();
   }, []);
 
+  useEffect(() => {
+    if (!session) return;
+    function onKeyDown(e) {
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (document.querySelector('[data-uji-modal="true"]')) return;
+      if (isEditableElement(document.activeElement)) return;
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < NAV.length && e.key >= "1" && e.key <= "4") {
+        e.preventDefault();
+        setTab(NAV[idx].id);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [session]);
+
   if (session === undefined) {
     return <div className="flex min-h-screen items-center justify-center bg-ink text-text-muted"><Loader2 className="animate-spin" /></div>;
   }
@@ -1589,7 +2452,7 @@ export default function App() {
         </div>
 
         <nav className="flex gap-1 md:flex-1 md:flex-col md:gap-1">
-          {NAV.map((item) => {
+          {NAV.map((item, idx) => {
             const Icon = item.icon;
             const isActive = tab === item.id;
             return (
@@ -1597,16 +2460,37 @@ export default function App() {
                 key={item.id}
                 onClick={() => setTab(item.id)}
                 className={
-                  "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors md:px-3 md:py-2.5 " +
+                  "flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors md:px-3 md:py-2.5 " +
                   (isActive ? "bg-paper-raised text-text ring-1 ring-line" : "text-text-muted hover:bg-paper-raised/50 hover:text-text")
                 }
               >
-                <Icon size={16} className={isActive ? "text-control" : ""} />
-                <span className="hidden md:inline">{item.label}</span>
+                <span className="flex items-center gap-2.5">
+                  <Icon size={16} className={isActive ? "text-control" : ""} />
+                  <span className="hidden md:inline">{item.label}</span>
+                </span>
+                <Kbd className="hidden md:inline-flex">{idx + 1}</Kbd>
               </button>
             );
           })}
         </nav>
+
+        <div className="mb-3 hidden rounded-lg border border-line/70 bg-ink/50 p-3 text-[11px] text-text-muted md:block">
+          <div className="mb-2 font-mono text-[10px] uppercase tracking-wider text-text-faint">Shortcuts</div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span>Hitung</span>
+              <Kbd>{MOD_KEY}↵</Kbd>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Bersihkan input</span>
+              <Kbd>Esc</Kbd>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Simpan hasil</span>
+              <Kbd>{MOD_KEY}S</Kbd>
+            </div>
+          </div>
+        </div>
 
         <button
           onClick={() => supabase.auth.signOut()}
