@@ -66,12 +66,41 @@ function summarizeResult(result) {
   }
 }
 
+const requests = new Map();
+function allowRequest(id, now = Date.now()) {
+  for (const [key, bucket] of requests) if (now >= bucket.until) requests.delete(key);
+  if (!requests.has(id) && requests.size >= 1000) return false;
+  const bucket = requests.get(id) || { until: now + 60000, count: 0 };
+  if (bucket.count >= 10) return false;
+  bucket.count++;
+  requests.set(id, bucket);
+  return true;
+}
+
+async function authenticate(req) {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/$/, "");
+  const key = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  const token = req.headers?.authorization;
+  if (!url.startsWith("https://") || !key || !/^Bearer [^\s]{1,8192}$/.test(token || "")) return null;
+  try {
+    const response = await fetch(url + "/auth/v1/user", {
+      headers: { apikey: key, Authorization: token }, signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return null;
+    const user = await response.json();
+    return user.id && !user.is_anonymous ? user.id : null;
+  } catch { return null; }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
   }
 
+  const userId = await authenticate(req);
+  if (!userId) return res.status(401).json({ error: "Autentikasi diperlukan." });
+  if (!allowRequest(userId)) return res.status(429).json({ error: "Batas permintaan AI tercapai." });
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     res.status(500).json({ error: "GEMINI_API_KEY belum diset di Environment Variables Vercel." });
@@ -79,12 +108,14 @@ export default async function handler(req, res) {
   }
 
   const { result, hypothesis } = req.body || {};
-  if (!result || !result.testType) {
+  if (!result || !["proportion", "continuous", "mannwhitney", "bayesian", "chisquare", "anova"].includes(result.testType) || JSON.stringify(req.body).length > 32768 || (hypothesis != null && (typeof hypothesis !== "string" || hypothesis.length > 2000))) {
     res.status(400).json({ error: "Data hasil uji tidak lengkap." });
     return;
   }
 
-  const summary = summarizeResult(result);
+  let summary;
+  try { summary = summarizeResult(result); } catch { return res.status(400).json({ error: "Format hasil tidak valid." }); }
+  if (summary.length > 16000) return res.status(400).json({ error: "Ringkasan terlalu besar." });
   const prompt = `Kamu adalah analis data eksperimen A/B testing yang membantu product manager non-teknis memahami hasil uji statistik.
 ${hypothesis ? `\nHipotesis eksperimen: "${hypothesis}"\n` : "\n"}
 Ringkasan hasil uji:
@@ -102,6 +133,7 @@ Jangan mengarang angka yang tidak ada di ringkasan di atas.`;
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(25000),
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
