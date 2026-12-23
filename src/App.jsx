@@ -601,9 +601,11 @@ function AIAnalysisBlock({ result, hypothesis }) {
     setState("loading");
     setError("");
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("Masuk dengan akun Supabase untuk menggunakan AI.");
       const res = await fetch("/api/analyze", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify({ result, hypothesis }),
       });
       let data;

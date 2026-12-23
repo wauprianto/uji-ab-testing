@@ -1,0 +1,32 @@
+name: Portfolio verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 'latest'
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run build
+      - name: Security regression tests (when present)
+        run: |
+          if [ -f tests/security-api.test.mjs ]; then node --test tests/security-api.test.mjs; fi
+      - name: Audit locked dependencies
+        run: bun audit --audit-level high
+      - name: Verify npm lockfile compatibility separately
+        run: npm ci --ignore-scripts --no-audit
