@@ -1,5 +1,7 @@
 # UJI — A/B Testing & Experiment Analysis Toolkit
 
+> Statistical experimentation workspace for product analytics and evidence-based decisions.
+
 Toolkit web untuk menjalankan dan menyimpan analisis eksperimen A/B: uji signifikansi,
 sample size / power calculator, upload CSV data mentah, analisis hasil pakai AI (Gemini),
 dan riwayat eksperimen tersimpan.
@@ -14,7 +16,7 @@ black-box, jadi setiap angka bisa ditelusuri ke rumusnya.
 ## 1. Setup Supabase (± 5 menit)
 
 1. Buat project baru di [supabase.com](https://supabase.com) (gratis).
-2. Masuk ke **SQL Editor** → **New query**, paste isi file `supabase/schema.sql`, lalu **Run**.
+2. Masuk ke **SQL Editor** → **New query**, paste isi file `sql/schema.sql`, lalu **Run**.
    Ini akan membuat tabel `experiments` lengkap dengan Row Level Security (RLS) — setiap
    user hanya bisa lihat/edit/hapus eksperimen miliknya sendiri.
 3. Masuk ke **Project Settings → API**, salin `Project URL` dan `anon public` key.
@@ -23,8 +25,7 @@ black-box, jadi setiap angka bisa ditelusuri ke rumusnya.
    VITE_SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
    VITE_SUPABASE_ANON_KEY=isi-anon-key-kamu
    ```
-5. **Opsional tapi disarankan:** di **Authentication → Providers**, matikan "Confirm email"
-   kalau mau testing cepat tanpa verifikasi email dulu.
+5. Pertahankan konfirmasi email untuk produksi. Gunakan project staging terpisah untuk konfigurasi pengujian.
 
 ## 2. Setup Fitur Analisis AI (Gemini)
 
@@ -34,8 +35,7 @@ Function (`api/analyze.js`) yang manggil Gemini API di sisi server — jadi API 
 berfungsi normal, cuma tombol "Analisis dengan AI" yang gak akan jalan.
 
 1. Buka [Google AI Studio](https://aistudio.google.com/apikey), sign in, klik **Create API key**.
-   Key baru yang dibuat sekarang otomatis jadi "auth key" (bukan "standard key" lama yang
-   mulai September 2026 diblokir Google) — jadi gak perlu langkah migrasi tambahan.
+   Ikuti konfigurasi dan dokumentasi Google yang berlaku untuk project API milikmu.
 2. Simpan API key itu. **Jangan** taruh di `.env` biasa dengan prefix `VITE_` — itu akan
    ke-bundle ke JS dan kelihatan siapa saja yang buka DevTools browser.
 3. **Untuk deploy (Vercel):** masuk ke Project Settings → Environment Variables, tambahkan:
@@ -48,8 +48,7 @@ berfungsi normal, cuma tombol "Analisis dengan AI" yang gak akan jalan.
    ```
    GEMINI_API_KEY=isi-api-key-kamu
    ```
-   Lalu jalankan pakai **Vercel CLI**, bukan `npm run dev` biasa — soalnya `/api/analyze`
-   itu serverless function yang cuma dikenali Vercel, Vite gak tau route itu ada:
+   Lalu jalankan pakai **Vercel CLI** untuk menyimulasikan runtime deployment:
    ```bash
    npm install -g vercel
    vercel link      # sekali saja, hubungkan folder ini ke project Vercel kamu
@@ -65,12 +64,11 @@ env var `GEMINI_MODEL` tanpa perlu ubah kode — cek nama model terbaru di
 ## 3. Jalankan secara lokal
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-Buka `http://localhost:5173`. (Tombol "Analisis dengan AI" tidak akan berfungsi lewat cara
-ini — perlu `vercel dev`, lihat bagian 2 di atas.)
+Buka `http://localhost:3000` (atau port yang diatur melalui `PORT`). Skrip dev menjalankan Express dengan middleware Vite dan route `/api/analyze`. Untuk fitur AI lokal, sediakan `GEMINI_API_KEY` sebagai environment variable proses server; atau gunakan `vercel dev` sesuai bagian 2.
 
 ## 4. Deploy ke Vercel
 
@@ -117,7 +115,7 @@ src/
     supabaseClient.js  # koneksi Supabase
 api/
   analyze.js           # Vercel Serverless Function — proxy ke Gemini API (server-side)
-supabase/
+sql/
   schema.sql                        # skema tabel + RLS policies (project baru)
   migration_001_add_test_types.sql  # jalankan ini kalau project Supabase-nya sudah lama ada
 ```
@@ -166,7 +164,5 @@ dan selalu tersedia meski `GEMINI_API_KEY` belum di-setup.
 
 Project ini menambah 4 tipe test baru (`chisquare`, `anova`, `mannwhitney`, `bayesian`).
 Kalau tabel `experiments` kamu sudah dibuat dari versi sebelumnya, jalankan
-`supabase/migration_001_add_test_types.sql` di SQL Editor supaya constraint-nya
+`sql/migration_001_add_test_types.sql` di SQL Editor supaya constraint-nya
 mengizinkan tipe-tipe baru ini — kalau tidak, penyimpanan hasil test baru akan gagal.
-
-
