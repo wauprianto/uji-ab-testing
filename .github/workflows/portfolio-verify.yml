@@ -17,12 +17,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run build
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 'latest'
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run build
       - name: Security regression tests (when present)
         run: |
           if [ -f tests/security-api.test.mjs ]; then node --test tests/security-api.test.mjs; fi
       - name: Audit locked dependencies
-        run: npm audit --audit-level=high
+        run: bun audit --audit-level high
+      - name: Verify npm lockfile compatibility separately
+        run: npm ci --ignore-scripts --no-audit
