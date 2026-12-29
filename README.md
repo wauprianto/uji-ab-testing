@@ -169,4 +169,8 @@ Kalau tabel `experiments` kamu sudah dibuat dari versi sebelumnya, jalankan
 `supabase/migration_001_add_test_types.sql` di SQL Editor supaya constraint-nya
 mengizinkan tipe-tipe baru ini — kalau tidak, penyimpanan hasil test baru akan gagal.
 
+## Community support / Dukungan komunitas
 
+This toolkit is a candidate for community-supported open-source maintenance. Before enabling sponsorship, the maintainer will confirm licensing, review dependencies and outstanding security changes, and validate the public release. Contributions and feedback on reproducible statistical methods, documentation and tests are welcome.
+
+See the [proposed sponsorship plan](https://github.com/wauprianto/wauprianto) for the developer's open-source roadmap. After the profile is approved and the release requirements are met, support will be available via [GitHub Sponsors](https://github.com/sponsors/wauprianto). Sponsorship does not grant access to private applications or data.
